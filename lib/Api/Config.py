@@ -178,6 +178,8 @@ def validate_config(data, require_full_db=False):
             errors.append({"field": "SysConfig.AllowRegister", "message": "必须是布尔值"})
         if "TrustProxy" in data["SysConfig"] and not isinstance(data["SysConfig"]["TrustProxy"], bool):
             errors.append({"field": "SysConfig.TrustProxy", "message": "必须是布尔值"})
+        if "UpdateChannel" in data["SysConfig"] and data["SysConfig"]["UpdateChannel"] not in ("stable", "beta"):
+            errors.append({"field": "SysConfig.UpdateChannel", "message": "必须是 stable 或 beta"})
 
     return errors
 

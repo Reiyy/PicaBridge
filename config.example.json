@@ -21,7 +21,8 @@
     "SysConfig": {
         "Debug": false,
         "AllowRegister": true,
-        "TrustProxy": false
+        "TrustProxy": false,
+        "UpdateChannel": "stable"
     },
     "URL_Mappings": {
         "lrr_img": "http://127.0.0.1:3000",

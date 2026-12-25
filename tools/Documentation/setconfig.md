@@ -72,10 +72,16 @@
 **必填项**
 ```json
 "SysConfig": {
-    "Debug": false
+    "Debug": false,
+    "AllowRegister": true,
+    "TrustProxy": false,
+    "UpdateChannel": "stable"
 },
 ```
-Debug：控制Debug日志输出，默认为false
+Debug：控制Debug日志输出，默认为false  
+AllowRegister：是否允许新用户注册，默认为true  
+TrustProxy：是否信任反向代理头，默认为false  
+UpdateChannel：更新检测通道，可选 `"stable"`（仅正式版）或 `"beta"`（接收测试版与正式版），默认为 `"stable"`
 
 ## URL映射
 **必填项**

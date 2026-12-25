@@ -17,7 +17,7 @@ if SERVER_DIR not in sys.path:
 os.chdir(SERVER_DIR)
 
 import PicaBridge as pb_app
-from lib import account, api, comic_utils, comicinfo, comiclist, comment, config_loader, db, initplatform, leaderboard, search, upgrader, userinfo
+from lib import VER, account, announcements, api, comic_utils, comicinfo, comiclist, comment, config_loader, db, initplatform, leaderboard, search, upgrader, userinfo
 from lib.Api import Config as api_config
 from lib.Api import User as api_user
 from lib.Command import Category as cmd_category
@@ -340,6 +340,13 @@ class TestConfigAndApiClient(unittest.TestCase):
 
         errs_none = api_config.validate_config({"SysConfig": None})
         self.assertTrue(any(e["field"] == "SysConfig" for e in errs_none))
+
+        self.assertEqual(api_config.validate_config({"SysConfig": {"UpdateChannel": "stable"}}), [])
+        self.assertEqual(api_config.validate_config({"SysConfig": {"UpdateChannel": "beta"}}), [])
+        errs_ch = api_config.validate_config({"SysConfig": {"UpdateChannel": "nightly"}})
+        self.assertEqual([e["field"] for e in errs_ch], ["SysConfig.UpdateChannel"])
+        errs_ch_bool = api_config.validate_config({"SysConfig": {"UpdateChannel": True}})
+        self.assertEqual([e["field"] for e in errs_ch_bool], ["SysConfig.UpdateChannel"])
 
         valid_base = {
             "PicaBridge_URL": "https://pica.example.com",
@@ -1047,6 +1054,129 @@ class TestUpgraderAndStartup(unittest.TestCase):
                 self.assertTrue(hasattr(PunchPica, "main"))
             finally:
                 os.chdir(orig_cwd)
+
+
+class TestVersionAndUpdateChannel(unittest.TestCase):
+    def test_current_version_is_standard_three_part(self):
+        self.assertEqual(VER, "0.7.7")
+
+    def test_parse_version_order_legacy_and_prerelease(self):
+        ordered = [
+            "0.7.5",
+            "0.7.51",
+            "0.7.6",
+            "0.7.7-alpha.1",
+            "0.7.7-beta",
+            "0.7.7-beta.1",
+            "0.7.7-beta.2",
+            "0.7.7-beta.10",
+            "0.7.7-rc.1",
+            "0.7.7",
+            "0.7.8-beta.1",
+            "0.7.8",
+            "0.7.9",
+            "0.7.10",
+            "0.8.0",
+            "1.0.0",
+        ]
+        parsed = [announcements._parse_version(v) for v in ordered]
+        self.assertTrue(all(p is not None for p in parsed))
+        for i in range(len(parsed) - 1):
+            self.assertLess(parsed[i], parsed[i + 1], f"Expected {ordered[i]} < {ordered[i + 1]}")
+
+        # 前缀、混写与构建元数据等价性
+        self.assertEqual(announcements._parse_version("v0.7.51"), announcements._parse_version("0.7.5.1"))
+        self.assertEqual(announcements._parse_version("V0.7.8-beta.1"), announcements._parse_version("0.7.8-beta1"))
+        self.assertEqual(
+            announcements._parse_version("v0.7.8-beta.1+build.42"),
+            announcements._parse_version("0.7.8-beta.1"),
+        )
+        # 0.7.61 未发布，不做特例映射
+        self.assertGreater(announcements._parse_version("0.7.61"), announcements._parse_version("0.7.7"))
+
+        for bad in ("", "   ", None, 123, "nightly", "0.7.8-", "0.7.8-beta!", "0.7.8+"):
+            self.assertIsNone(announcements._parse_version(bad), f"Expected None for {bad!r}")
+
+    def test_fetch_github_update_respects_update_channel(self):
+        def make_resp(releases):
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.json.return_value = releases
+            return resp
+
+        releases_payload = [
+            {"tag_name": "v0.7.9-draft", "prerelease": True, "draft": True, "body": "draft"},
+            {"tag_name": "v0.7.8-beta.1", "prerelease": True, "draft": False, "body": "beta notes"},
+            {"tag_name": "v0.7.7", "prerelease": False, "draft": False, "body": "stable 0.7.7"},
+            {"tag_name": "v0.7.51", "prerelease": False, "draft": False, "body": "legacy 0.7.51"},
+        ]
+
+        # 1) stable 通道（缺省默认）：0.7.7 跳过 beta 且不误报 0.7.51
+        cache = {"announcement": None, "fetching": False, "last_check": 0, "channel": None}
+        with patch.object(announcements, "_update_cache", cache), \
+             patch("lib.announcements.get_cached_config", return_value={"SysConfig": {}}), \
+             patch("lib.announcements.requests.get", return_value=make_resp(releases_payload)):
+            announcements._fetch_github_update()
+            self.assertIs(cache["announcement"], False)
+            self.assertEqual(cache["channel"], "stable")
+
+        # 2) stable 通道：当前 0.7.6 跳过顶部 beta，命中下方的 v0.7.7 正式版
+        cache_old = {"announcement": None, "fetching": False, "last_check": 0, "channel": None}
+        with patch.object(announcements, "_update_cache", cache_old), \
+             patch.object(announcements, "VER", "0.7.6"), \
+             patch("lib.announcements.get_cached_config", return_value={"SysConfig": {"UpdateChannel": "stable"}}), \
+             patch("lib.announcements.requests.get", return_value=make_resp(releases_payload)):
+            announcements._fetch_github_update()
+            self.assertEqual(cache_old["announcement"]["id"], "update_0.7.7")
+            self.assertEqual(cache_old["announcement"]["title"], "发现新版本! v0.7.7")
+
+        # 3) stable 通道：即使 GitHub prerelease 标志未勾选，tag 带 -beta 后缀仍应跳过
+        unmarked_beta = [{"tag_name": "v0.7.8-beta.1", "prerelease": False, "draft": False, "body": "unmarked"}]
+        cache_unmarked = {"announcement": None, "fetching": False, "last_check": 0, "channel": None}
+        with patch.object(announcements, "_update_cache", cache_unmarked), \
+             patch("lib.announcements.get_cached_config", return_value={"SysConfig": {"UpdateChannel": "stable"}}), \
+             patch("lib.announcements.requests.get", return_value=make_resp(unmarked_beta)):
+            announcements._fetch_github_update()
+            self.assertIs(cache_unmarked["announcement"], False)
+
+        # 4) beta 通道：当前 0.7.7 能发现 v0.7.8-beta.1
+        cache_beta = {"announcement": None, "fetching": False, "last_check": 0, "channel": None}
+        with patch.object(announcements, "_update_cache", cache_beta), \
+             patch("lib.announcements.get_cached_config", return_value={"SysConfig": {"UpdateChannel": "beta"}}), \
+             patch("lib.announcements.requests.get", return_value=make_resp(releases_payload)):
+            announcements._fetch_github_update()
+            self.assertEqual(cache_beta["announcement"]["id"], "update_0.7.8-beta.1")
+            self.assertEqual(cache_beta["announcement"]["title"], "发现新测试版! v0.7.8-beta.1")
+            self.assertEqual(cache_beta["channel"], "beta")
+
+        # 5) beta 通道：当前为 0.7.8-beta.1 时能发现正式版 v0.7.8
+        stable_over_beta = [
+            {"tag_name": "v0.7.8", "prerelease": False, "draft": False, "body": "0.7.8 release"},
+            {"tag_name": "v0.7.8-beta.1", "prerelease": True, "draft": False, "body": "0.7.8 beta"},
+        ]
+        cache_upgrade = {"announcement": None, "fetching": False, "last_check": 0, "channel": None}
+        with patch.object(announcements, "_update_cache", cache_upgrade), \
+             patch.object(announcements, "VER", "0.7.8-beta.1"), \
+             patch("lib.announcements.get_cached_config", return_value={"SysConfig": {"UpdateChannel": "beta"}}), \
+             patch("lib.announcements.requests.get", return_value=make_resp(stable_over_beta)):
+            announcements._fetch_github_update()
+            self.assertEqual(cache_upgrade["announcement"]["id"], "update_0.7.8")
+            self.assertEqual(cache_upgrade["announcement"]["title"], "发现新版本! v0.7.8")
+
+        # 6) get_announcements：通道切换时隐藏旧通道缓存并触发异步刷新
+        switched_cache = {
+            "announcement": {"id": "update_0.7.8-beta.1", "title": "t", "content": "c", "thumb": "x.png"},
+            "fetching": False,
+            "last_check": time.time(),
+            "channel": "beta",
+        }
+        with patch.object(announcements, "_update_cache", switched_cache), \
+             patch.object(announcements, "config", {"announcements": {}}), \
+             patch("lib.announcements.get_cached_config", return_value={"SysConfig": {"UpdateChannel": "stable"}}), \
+             patch("lib.announcements._spawn") as mock_spawn:
+            res = announcements.get_announcements(1)
+            self.assertEqual(res["data"]["announcements"]["docs"], [])
+            mock_spawn.assert_called_once_with(announcements._fetch_github_update)
 
 
 if __name__ == "__main__":

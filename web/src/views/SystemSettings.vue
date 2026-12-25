@@ -61,6 +61,16 @@
           <v-card-title>其他</v-card-title>
           <v-card-text>
             <v-text-field v-model="form.AD_Help_Pica.image" label="分类页跳转LRR网页的显示图片路径" />
+            <v-select
+              v-model="form.SysConfig.UpdateChannel"
+              :items="updateChannelOptions"
+              item-title="title"
+              item-value="value"
+              label="更新通道"
+              hint="选择只接收正式版，或同时接收测试版（如 beta/rc）的更新提示"
+              persistent-hint
+              class="mb-2"
+            />
             <v-switch color="primary" v-model="form.SysConfig.AllowRegister" label="允许新用户注册" />
             <v-switch
               color="primary"
@@ -96,13 +106,18 @@ const saving = ref(false)
 const secrets = ref({})
 const snackbar = ref({ show: false, text: '', color: 'success' })
 
+const updateChannelOptions = [
+  { title: '正式版（仅接收正式版）', value: 'stable' },
+  { title: '测试版（接收测试版与正式版）', value: 'beta' },
+]
+
 const defaultForm = () => ({
   Listen: '',
   PicaBridge_URL: '',
   JWT_KEY: '',
   lrr_Api: '',
   lrr_Api_Key: '',
-  SysConfig: { Debug: false, AllowRegister: true, TrustProxy: false },
+  SysConfig: { Debug: false, AllowRegister: true, TrustProxy: false, UpdateChannel: 'stable' },
   db: {
     host: '',
     user: '',
@@ -122,10 +137,12 @@ function loadConfig(config) {
   form.value.Listen = config.Listen || ''
   form.value.PicaBridge_URL = config.PicaBridge_URL || ''
   form.value.lrr_Api = config.lrr_Api || ''
+  const rawChannel = config.SysConfig?.UpdateChannel
   form.value.SysConfig = {
     Debug: config.SysConfig?.Debug ?? false,
     AllowRegister: config.SysConfig?.AllowRegister ?? true,
     TrustProxy: config.SysConfig?.TrustProxy ?? false,
+    UpdateChannel: rawChannel === 'beta' ? 'beta' : 'stable',
   }
   form.value.URL_Mappings = config.URL_Mappings || {}
   mappingUserEntries.value = Object.entries(form.value.URL_Mappings).filter(([k]) => !SYSTEM_KEYS.includes(k))

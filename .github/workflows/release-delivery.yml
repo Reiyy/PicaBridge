@@ -26,13 +26,18 @@ jobs:
       run: |
         echo "${DOCKER_PASSWORD}" | docker login -u ${DOCKER_USERNAME} --password-stdin
     - name: 构建/推送最新Docker镜像并用版本号标记
+      env:
+        IS_PRERELEASE: ${{ github.event.release.prerelease }}
       run: |
-        TAG=${GITHUB_REF:10:10}
+        TAG=${GITHUB_REF#refs/tags/}
+        TAG_ARGS=(--tag "yareiy/picabridge:${TAG}")
+        if [ "${IS_PRERELEASE}" != "true" ] && [[ "${TAG}" != *-* ]]; then
+          TAG_ARGS+=(--tag "yareiy/picabridge:latest")
+        fi
         docker buildx build \
           --platform linux/amd64,linux/arm64 \
           --output "type=image,push=true" \
-          --tag yareiy/picabridge:latest \
-          --tag yareiy/picabridge:$TAG \
+          "${TAG_ARGS[@]}" \
           --cache-from "type=local,src=/tmp/buildxcache" \
           --cache-to "type=local,dest=/tmp/buildxcache" \
           --file ./Dockerfile .
