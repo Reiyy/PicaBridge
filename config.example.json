@@ -19,7 +19,9 @@
         }
     },
     "SysConfig": {
-        "Debug": false
+        "Debug": false,
+        "AllowRegister": true,
+        "TrustProxy": false
     },
     "URL_Mappings": {
         "lrr_img": "http://127.0.0.1:3000",

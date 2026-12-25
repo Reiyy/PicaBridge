@@ -115,7 +115,12 @@ router.beforeEach(async (to, from, next) => {
   if (token) {
     const auth = useAuthStore()
     if (!auth.user) {
-      await auth.fetchUser()
+      try {
+        await auth.fetchUser()
+      } catch {
+        auth.logout()
+        return next('/ui/login')
+      }
     }
   }
 

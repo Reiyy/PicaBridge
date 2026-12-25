@@ -6,6 +6,8 @@ from collections import OrderedDict
 from loguru import logger
 import pymysql
 
+from lib.config_loader import invalidate_config_cache
+
 # 配置文件
 CONFIG_PATH = 'config.json'
 
@@ -33,6 +35,7 @@ def save_config(config_data):
         try:
             with open(CONFIG_PATH, 'w', encoding='utf-8') as f:
                 json.dump(config_data, f, ensure_ascii=False, indent=4)
+            invalidate_config_cache()
             logger.info("配置文件已保存！")
             return True
         except Exception as e:
@@ -81,7 +84,7 @@ def is_init():
             return True
         # 兼容旧版：配置中已包含所有必需字段时视为已初始化
         required = ["PicaBridge_URL", "JWT_KEY", "lrr_Api", "lrr_Api_Key", "db"]
-        if all(config.get(f) for f in required):
+        if all(config.get(f) for f in required) and isinstance(config.get("db"), dict) and config["db"].get("host"):
             config.pop("is_init", None)
             save_config({"is_init": True, **config})
             return True
@@ -90,12 +93,18 @@ def is_init():
         return False
 
 # 传入数据校验
-def validate_config(data):
+def validate_config(data, require_full_db=False):
+    if not isinstance(data, dict):
+        return [{"field": "", "message": "配置数据必须是对象"}]
+
     errors = []
 
     if "JWT_KEY" in data:
-        if not isinstance(data["JWT_KEY"], str) or not data["JWT_KEY"]:
+        jwt_key = data["JWT_KEY"]
+        if not isinstance(jwt_key, str) or not jwt_key:
             errors.append({"field": "JWT_KEY", "message": "必填项"})
+        elif len(jwt_key) < 16:
+            errors.append({"field": "JWT_KEY", "message": "长度不能少于16个字符"})
 
     if "Listen" in data:
         if not isinstance(data["Listen"], str) or ":" not in data["Listen"]:
@@ -112,26 +121,63 @@ def validate_config(data):
             errors.append({"field": "lrr_Api", "message": "必须是有效的 http/https URL"})
 
     if "lrr_Api_Key" in data:
-        if not isinstance(data["lrr_Api_Key"], str) or not data["lrr_Api_Key"]:
+        if not isinstance(data["lrr_Api_Key"], str) or not data["lrr_Api_Key"].strip():
             errors.append({"field": "lrr_Api_Key", "message": "必填项"})
 
-    if "db" in data and isinstance(data["db"], dict):
+    if "db" in data:
         db_data = data["db"]
-        for f in ["host", "user", "password", "name"]:
-            if f in db_data and not isinstance(db_data[f], str):
-                errors.append({"field": "db.{f}".format(f=f), "message": "必须是字符串"})
-        if "pool" in db_data and isinstance(db_data["pool"], dict):
-            pool = db_data["pool"]
-            for f in ["maxconnections", "mincached", "ping"]:
-                if f in pool and not isinstance(pool[f], int):
-                    errors.append({"field": "db.pool.{f}".format(f=f), "message": "必须是整数"})
-            for f in ["blocking", "reset"]:
-                if f in pool and not isinstance(pool[f], bool):
-                    errors.append({"field": "db.pool.{f}".format(f=f), "message": "必须是布尔值"})
+        if not isinstance(db_data, dict):
+            errors.append({"field": "db", "message": "必须是对象"})
+        else:
+            if require_full_db:
+                for f in ["host", "user", "name"]:
+                    if not isinstance(db_data.get(f), str) or not db_data.get(f):
+                        errors.append({"field": "db.{f}".format(f=f), "message": "必填项"})
+                if "password" not in db_data:
+                    errors.append({"field": "db.password", "message": "必填项"})
+                elif not isinstance(db_data["password"], str):
+                    errors.append({"field": "db.password", "message": "必须是字符串"})
+            else:
+                for f in ["host", "user", "password", "name"]:
+                    if f in db_data and not isinstance(db_data[f], str):
+                        errors.append({"field": "db.{f}".format(f=f), "message": "必须是字符串"})
+
+            if "port" in db_data:
+                port_val = db_data["port"]
+                if isinstance(port_val, bool) or not isinstance(port_val, int) or not (1 <= port_val <= 65535):
+                    errors.append({"field": "db.port", "message": "必须是 1-65535 的整数"})
+
+            if "pool" in db_data:
+                if not isinstance(db_data["pool"], dict):
+                    errors.append({"field": "db.pool", "message": "必须是对象"})
+                else:
+                    pool = db_data["pool"]
+                    for f in ["maxconnections", "mincached", "ping"]:
+                        if f in pool and (isinstance(pool[f], bool) or not isinstance(pool[f], int)):
+                            errors.append({"field": "db.pool.{f}".format(f=f), "message": "必须是整数"})
+                    for f in ["blocking", "reset"]:
+                        if f in pool and not isinstance(pool[f], bool):
+                            errors.append({"field": "db.pool.{f}".format(f=f), "message": "必须是布尔值"})
+
+    dict_keys = (
+        "SysConfig", "URL_Mappings", "AD_Help_Pica", "categories",
+        "SFW_categories", "LaunchImage", "announcements", "banners",
+        "keywords", "FilterKeywords",
+    )
+    for key in dict_keys:
+        if key in data and not isinstance(data[key], dict):
+            errors.append({"field": key, "message": "必须是对象"})
+
+    if "apps" in data and not isinstance(data["apps"], list):
+        errors.append({"field": "apps", "message": "必须是数组"})
 
     if "SysConfig" in data and isinstance(data["SysConfig"], dict):
         if "Debug" in data["SysConfig"] and not isinstance(data["SysConfig"]["Debug"], bool):
             errors.append({"field": "SysConfig.Debug", "message": "必须是布尔值"})
+        if "AllowRegister" in data["SysConfig"] and not isinstance(data["SysConfig"]["AllowRegister"], bool):
+            errors.append({"field": "SysConfig.AllowRegister", "message": "必须是布尔值"})
+        if "TrustProxy" in data["SysConfig"] and not isinstance(data["SysConfig"]["TrustProxy"], bool):
+            errors.append({"field": "SysConfig.TrustProxy", "message": "必须是布尔值"})
 
     return errors
 
@@ -148,15 +194,17 @@ def init_config(data):
     if is_init():
         return {"code": 403, "message": "初始化已完成，该API已禁用"}, 403
 
-    if not data:
+    if not isinstance(data, dict) or not data:
         return {"code": 400, "message": "请求数据不存在"}, 400
 
+    data = dict(data)
+
     required_fields = ["PicaBridge_URL", "JWT_KEY", "lrr_Api", "lrr_Api_Key", "db"]
-    missing = [f for f in required_fields if f not in data]
+    missing = [f for f in required_fields if not data.get(f)]
     if missing:
         return {"code": 400, "message": "缺少必填字段: {fields}".format(fields=", ".join(missing))}, 400
 
-    errors = validate_config(data)
+    errors = validate_config(data, require_full_db=True)
     if errors:
         return {"code": 400, "message": "校验失败", "data": {"errors": errors}}, 400
 
@@ -183,17 +231,24 @@ def test_db_connection(data):
     if is_init():
         return {"code": 403, "message": "初始化已完成，该API已禁用"}, 403
 
-    if not data:
+    if not isinstance(data, dict) or not data:
         return {"code": 400, "message": "请求数据不存在"}, 400
 
-    required = ["host", "user", "password", "name"]
-    missing = [f for f in required if not data.get(f)]
-    if missing:
-        return {"code": 400, "message": "缺少必填字段: {fields}".format(fields=", ".join(missing))}, 400
+    for f in ["host", "user", "name"]:
+        if not isinstance(data.get(f), str) or not data.get(f):
+            return {"code": 400, "message": "缺少或无效的字段: {f}".format(f=f)}, 400
+
+    if "password" not in data or not isinstance(data.get("password"), str):
+        return {"code": 400, "message": "缺少或无效的字段: password"}, 400
+
+    port = data.get("port", 3306)
+    if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
+        return {"code": 400, "message": "端口必须是 1-65535 的整数"}, 400
 
     try:
         conn = pymysql.connect(
             host=data["host"],
+            port=port,
             user=data["user"],
             password=data["password"],
             database=data["name"],
@@ -218,13 +273,14 @@ def test_db_connection(data):
     except pymysql.err.InterfaceError as e:
         return {"code": 400, "message": "无法连接到数据库服务器: {e}".format(e=str(e))}, 400
     except Exception as e:
-        return {"code": 500, "message": "连接测试失败: {e}".format(e=str(e))}, 500
+        logger.error("连接测试失败: {e}".format(e=e))
+        return {"code": 500, "message": "数据库连接测试失败"}, 500
 
 # 获取配置
 def get_config(mask):
     try:
+        config = load_config()
         if mask:
-            config = load_config()
             config = _mask_sensitive_fields(config, SENSITIVE_FIELDS)
         return {"code": 200, "message": "success", "data": {"config": config, "sensitive_fields": list(SENSITIVE_FIELDS)}}, 200
     except Exception as e:
@@ -233,8 +289,13 @@ def get_config(mask):
 
 # 写入配置
 def set_config(data):
-    if not data:
+    if not isinstance(data, dict) or not data:
         return {"code": 400, "message": "请求数据为空"}, 400
+
+    data = dict(data)
+    data.pop("is_init", None)
+    if not data:
+        return {"code": 400, "message": "没有可更新的配置字段"}, 400
 
     errors = validate_config(data)
     if errors:
@@ -269,15 +330,30 @@ def backup():
 
 # 恢复配置
 def restore(data):
-    if not data or "config" not in data:
+    if not isinstance(data, dict) or "config" not in data:
         return {"code": 400, "message": "未提供有效的备份数据"}, 400
 
     config_data = data["config"]
     if not isinstance(config_data, dict):
         return {"code": 400, "message": "配置数据格式错误"}, 400
 
+    config_data = dict(config_data)
+
+    required_fields = ["PicaBridge_URL", "JWT_KEY", "lrr_Api", "lrr_Api_Key", "db"]
+    missing = [f for f in required_fields if not config_data.get(f)]
+    if missing:
+        return {"code": 400, "message": "缺少必填字段: {fields}".format(fields=", ".join(missing))}, 400
+
+    if not isinstance(config_data.get("db"), dict):
+        return {"code": 400, "message": "数据库配置格式错误"}, 400
+
+    errors = validate_config(config_data, require_full_db=True)
+    if errors:
+        return {"code": 400, "message": "配置校验失败", "data": {"errors": errors}}, 400
+
     try:
-        save_config(config_data)
+        config_data.pop("is_init", None)
+        save_config({"is_init": True, **config_data})
         logger.info("配置已从备份恢复")
         return {"code": 200, "message": "success", "data": {"message": "配置已从备份恢复", "restart_required": True}}, 200
     except Exception as e:

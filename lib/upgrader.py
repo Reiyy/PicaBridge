@@ -3,7 +3,7 @@ import pymysql
 from loguru import logger
 
 # 读取SQL文件，过滤无关语句，逐条执行
-def _execute_sql_file(cursor, filepath):
+def _execute_sql_file(cursor, filepath, ignore_duplicate_ddl=False):
     with open(filepath, 'r', encoding='utf-8') as f:
         content = f.read()
 
@@ -28,7 +28,13 @@ def _execute_sql_file(cursor, filepath):
 
         clean_stmt = '\n'.join(meaningful_lines).strip()
         if clean_stmt:
-            cursor.execute(clean_stmt)
+            try:
+                cursor.execute(clean_stmt)
+            except (pymysql.err.OperationalError, pymysql.err.InternalError) as e:
+                if ignore_duplicate_ddl and e.args and e.args[0] in (1060, 1061):
+                    logger.debug(f"跳过已存在的DDL变更 ({e.args[0]}): {clean_stmt.splitlines()[0]}")
+                else:
+                    raise
 
 # 检测表是否存在
 def _table_exists(cursor, table_name):
@@ -71,8 +77,9 @@ def run_startup(config):
     db_config = config['db']
     connection = pymysql.connect(
         host=db_config['host'],
+        port=int(db_config.get('port', 3306)),
         user=db_config['user'],
-        password=db_config['password'],
+        password=db_config.get('password', ''),
         database=db_config['name'],
         charset='utf8mb4',
         cursorclass=pymysql.cursors.DictCursor
@@ -90,6 +97,7 @@ def run_startup(config):
                 logger.info("正在初始化数据库...")
                 _execute_sql_file(cursor, schema_path)
                 connection.commit()
+                current_ver = get_current_version(cursor)
                 logger.info("初始化完成！")
             else:
                 logger.debug(f"当前数据库版本: {current_ver}")
@@ -107,7 +115,7 @@ def run_startup(config):
                 logger.info(f"发现数据库更新！")
                 filename = os.path.basename(filepath)
                 logger.info(f"正在应用升级文件 {filename}...")
-                _execute_sql_file(cursor, filepath)
+                _execute_sql_file(cursor, filepath, ignore_duplicate_ddl=True)
 
                 cursor.execute(
                     "INSERT INTO schema_version (version, description) VALUES (%s, %s)",

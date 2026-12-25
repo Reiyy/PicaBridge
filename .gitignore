@@ -15,3 +15,7 @@ web/ui/
 
 # 忽略运行时临时文件
 tmp/
+
+# 忽略测试缓存
+.pytest_cache/
+pytest-cache-files-*/

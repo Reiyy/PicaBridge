@@ -6,14 +6,14 @@ from loguru import logger
 from lib import db
 
 def switch(user_id, mode):
-    try:
-        # 验证模式有效性
-        ALLOWED_MODES = ['sfw', 'nsfw']
-        if mode not in ALLOWED_MODES:
-            return jsonify({'error': 'Invalid mode'}), 400
+    # 验证模式有效性
+    ALLOWED_MODES = ['sfw', 'nsfw']
+    if not isinstance(mode, str) or mode not in ALLOWED_MODES:
+        return jsonify({'error': 'Invalid mode'}), 400
 
-        # 获取数据库连接
-        connection = db.get_db_connection()
+    # 获取数据库连接
+    connection = db.get_db_connection()
+    try:
         with connection.cursor() as cursor:
             # 检查用户是否存在
             sql_check = "SELECT id FROM users WHERE id=%s"
@@ -24,7 +24,7 @@ def switch(user_id, mode):
             # 更新模式
             sql_update = "UPDATE users SET mode=%s WHERE id=%s"
             cursor.execute(sql_update, (mode, user_id))
-        
+
         connection.commit()
         return jsonify({
             'message': 'Mode updated successfully',
@@ -33,13 +33,11 @@ def switch(user_id, mode):
         }), 200
 
     except pymysql.MySQLError as e:
-        if connection:
-            connection.rollback()
+        connection.rollback()
         logger.error(f"数据库错误: {e}")
         return jsonify({'error': '服务器内部错误'}), 500
     finally:
-        if connection:
-            connection.close()
+        connection.close()
 
 # 查询用户当前模式
 def GetMode(user_id):

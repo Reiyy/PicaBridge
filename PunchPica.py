@@ -2,7 +2,9 @@ import json
 import sys
 import os
 
-from flask import Flask, jsonify, request, send_from_directory    
+from flask import Flask, jsonify, request, send_from_directory
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
 
 from lib import VER
 from lib.upgrader import run_startup
@@ -14,14 +16,23 @@ def load_config():
         return json.load(f)
 
 
-config = load_config()
-
-
-# 精简Flask应用，仅用于配置向导                                                                                                     
-WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'web')                                                           
+# 精简Flask应用，仅用于配置向导
+WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'web')
 
 def _create_setup_app():
     app = Flask(__name__, static_folder=None)
+    app.config['MAX_CONTENT_LENGTH'] = 8 * 1024 * 1024
+
+    setup_limiter = Limiter(
+        app=app,
+        key_func=get_remote_address,
+        default_limits=["60 per minute"],
+        storage_uri="memory://"
+    )
+
+    @app.errorhandler(429)
+    def handle_429(e):
+        return jsonify({"code": 429, "message": "请求过于频繁，请稍后再试"}), 429
 
     @app.route('/pbapi/init', methods=['GET'])
     def init_status():
@@ -29,6 +40,7 @@ def _create_setup_app():
         return jsonify(resp), code
 
     @app.route('/pbapi/init', methods=['POST'])
+    @setup_limiter.limit("5 per hour")
     def init_config():
         resp, code = Api.Config.init_config(request.get_json(silent=True))
         if code == 200:
@@ -40,6 +52,7 @@ def _create_setup_app():
         return jsonify(resp), code
 
     @app.route('/pbapi/init/test-db', methods=['POST'])
+    @setup_limiter.limit("10 per minute")
     def test_db():
         resp, code = Api.Config.test_db_connection(request.get_json(silent=True))
         return jsonify(resp), code
@@ -80,6 +93,8 @@ def main():
         server.serve_forever()
         return
     
+    config = load_config()
+
     try:
         run_startup(config)
     except Exception as e:
@@ -92,7 +107,7 @@ def main():
     print(f"PicaBridge 版本: {VER}")
 
     listen_address = config.get("Listen", "0.0.0.0:7777")
-    is_debug = config.get("SysConfig", {}).get("Debug", False)
+    is_debug = (config.get("SysConfig") or {}).get("Debug", False)
     gunicorn_level = "debug" if is_debug else "info"
 
     pid_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tmp')
@@ -105,6 +120,7 @@ def main():
         "-w", "1",
         "-k", "gevent",
         "-b", listen_address,
+        "--timeout", "300",
         "--pid", pid_file,
         "--access-logfile", "-",
         "--error-logfile", "-",

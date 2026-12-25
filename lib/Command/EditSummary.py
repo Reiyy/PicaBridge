@@ -1,37 +1,36 @@
 import json
+import re
 import requests
-import base64
 
 from lib.Command import initComic
 from lib import db
+from lib import api
+from lib.config_loader import get_cached_config
+
+_VALID_ARCID_RE = re.compile(r'^[A-Za-z0-9_-]{1,128}$')
 
 # 加载配置文件
 def load_config():
-    with open('config.json', 'r', encoding='utf-8') as f:
-        return json.load(f)
+    return get_cached_config()
 
 config = load_config()
-LRR_URL = config.get('lrr_Api')
-
-LRR_API_KEY = load_config()["lrr_Api_Key"]
+LRR_URL = (config.get('lrr_Api') or '').rstrip('/')
 
 # 允许调用该命令的用户组
 allow_groups = ["official", "knight"]
 
 # lanraragi验证头
 def get_auth_header():
-    encoded_key = base64.b64encode(LRR_API_KEY.encode()).decode()
-    return {
-        'Authorization': f'Bearer {encoded_key}',
-        'Accept': 'application/json'
-    }
+    return api.get_auth_header()
 
 def run(comic_id, user_id, command_args):
     # 检测用户权限
     user_groups = db.get_user_characters(user_id)
-    for group in user_groups:
-        if group not in allow_groups:
-            return {"status": False, "data": "你当前无权执行此命令！"}
+    if not user_groups or not (set(user_groups) & set(allow_groups)):
+        return {"status": False, "data": "你当前无权执行此命令！"}
+
+    if not isinstance(comic_id, str) or not _VALID_ARCID_RE.fullmatch(comic_id):
+        return {"status": False, "data": "无效的漫画 ID"}
 
     # 获取当前漫画元数据
     get_url = f"{LRR_URL}/api/archives/{comic_id}/metadata"
@@ -39,12 +38,13 @@ def run(comic_id, user_id, command_args):
 
     try:
         # 发送 GET 请求获取当前漫画信息
-        get_response = requests.get(get_url, headers=headers)
+        get_response = api._session.get(get_url, headers=headers, timeout=10)
         get_response.raise_for_status()  # 如果请求失败，抛出异常
 
         # 获取当前返回的 JSON 数据
         get_response_data = get_response.json()
-        print(f"Current data: {get_response_data}")
+        if not isinstance(get_response_data, dict):
+            return {"status": False, "data": "编辑漫画简介失败: API返回格式无效"}
 
         # 提取现有的 title 和 tags
         current_title = get_response_data.get("title", "")
@@ -58,12 +58,11 @@ def run(comic_id, user_id, command_args):
         }
 
         # 发送 PUT 请求更新漫画简介
-        put_response = requests.put(get_url, params=params, headers=headers)
+        put_response = api._session.put(get_url, params=params, headers=headers, timeout=10)
         put_response.raise_for_status()  # 如果请求失败，抛出异常
 
         # 获取响应的 JSON 数据
         put_response_data = put_response.json()
-        print(f"PUT response: {put_response_data}")
 
         # 检查返回的 success 状态
         if put_response.status_code == 200 and put_response_data.get("success", 0) == 1:
@@ -76,6 +75,6 @@ def run(comic_id, user_id, command_args):
         else:
             return {"status": False, "data": "编辑漫画简介失败"}
 
-    except requests.RequestException as e:
+    except (requests.RequestException, ValueError) as e:
         # 处理请求错误并返回失败信息
         return {"status": False, "data": f"编辑漫画简介失败: {str(e)}"}

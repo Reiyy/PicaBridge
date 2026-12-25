@@ -1,21 +1,46 @@
 import json
 import bcrypt
 from loguru import logger
-from lib.db import get_db_connection
+from lib.db import get_db_connection, invalidate_user_auth_cache
+
+
+def _parse_characters_list(raw):
+    if isinstance(raw, list):
+        return raw
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, list) else []
+        except (json.JSONDecodeError, TypeError):
+            return []
+    return []
+
+
+def _count_official_admins(cursor):
+    cursor.execute("SELECT characters FROM users")
+    count = 0
+    for row in cursor.fetchall():
+        if "official" in _parse_characters_list(row.get("characters")):
+            count += 1
+    return count
 
 
 # 获取用户列表
 def get_users(page=1, page_size=20, search=None):
+    page = max(int(page or 1), 1)
+    page_size = min(max(int(page_size or 20), 1), 100)
+
+    connection = get_db_connection()
     try:
-        connection = get_db_connection()
         with connection.cursor() as cursor:
             offset = (page - 1) * page_size
 
             where_clause = ""
             params = []
             if search:
-                where_clause = "WHERE name LIKE %s OR email LIKE %s"
-                keyword = f"%{search}%"
+                where_clause = "WHERE name LIKE %s ESCAPE '|' OR email LIKE %s ESCAPE '|'"
+                escaped = search.replace("|", "||").replace("%", "|%").replace("_", "|_")
+                keyword = f"%{escaped}%"
                 params = [keyword, keyword]
 
             # 总数
@@ -63,8 +88,8 @@ def get_users(page=1, page_size=20, search=None):
 
 # 获取单个用户详情
 def get_user(user_id):
+    connection = get_db_connection()
     try:
-        connection = get_db_connection()
         with connection.cursor() as cursor:
             cursor.execute(
                 """SELECT id, email, name, birthday, gender, createdate,
@@ -108,8 +133,8 @@ UPDATABLE_FIELDS = {
 
 
 # 更新用户信息
-def update_user(user_id, data):
-    if not data:
+def update_user(user_id, data, operator_id=None):
+    if not isinstance(data, dict) or not data:
         return {"code": 400, "message": "请求数据为空"}, 400
 
     fields = {k: v for k, v in data.items() if k in UPDATABLE_FIELDS}
@@ -121,13 +146,41 @@ def update_user(user_id, data):
     if not fields and not password and not any([answer1, answer2, answer3]):
         return {"code": 400, "message": "没有可更新的字段"}, 400
 
+    # 字段类型与枚举校验
+    if "gender" in fields and fields["gender"] not in ("m", "f", "bot"):
+        return {"code": 400, "message": "性别只能为 m、f 或 bot"}, 400
+    if "mode" in fields and fields["mode"] not in ("sfw", "nsfw"):
+        return {"code": 400, "message": "模式只能为 sfw 或 nsfw"}, 400
+    for int_field in ("level", "exp"):
+        if int_field in fields:
+            val = fields[int_field]
+            if isinstance(val, bool) or not isinstance(val, int):
+                return {"code": 400, "message": f"{int_field} 必须是整数"}, 400
+    if "characters" in fields:
+        chars = fields["characters"]
+        if not isinstance(chars, list) or not all(isinstance(c, str) for c in chars):
+            return {"code": 400, "message": "用户组必须是字符串数组"}, 400
+    if password is not None and not isinstance(password, str):
+        return {"code": 400, "message": "密码格式无效"}, 400
+    for idx, ans in enumerate((answer1, answer2, answer3), 1):
+        if ans is not None and not isinstance(ans, str):
+            return {"code": 400, "message": f"密保答案 {idx} 格式无效"}, 400
+
+    connection = get_db_connection()
     try:
-        connection = get_db_connection()
         with connection.cursor() as cursor:
             # 检查用户是否存在
-            cursor.execute("SELECT id FROM users WHERE id = %s", (user_id,))
-            if not cursor.fetchone():
+            cursor.execute("SELECT id, characters FROM users WHERE id = %s", (user_id,))
+            target_user = cursor.fetchone()
+            if not target_user:
                 return {"code": 404, "message": "用户不存在"}, 404
+
+            # 禁止摘除系统中最后一个管理员的 official 权限
+            if "characters" in fields:
+                current_roles = _parse_characters_list(target_user.get("characters"))
+                if "official" in current_roles and "official" not in fields["characters"]:
+                    if _count_official_admins(cursor) <= 1:
+                        return {"code": 400, "message": "不能移除系统中最后一个管理员的 official 权限"}, 400
 
             # 检查name/email唯一性
             if "name" in fields:
@@ -172,27 +225,42 @@ def update_user(user_id, data):
             cursor.execute(sql, params)
             connection.commit()
 
-            return {"code": 200, "message": "success", "data": {"message": "用户信息已更新"}}, 200
+        if password or "characters" in fields:
+            invalidate_user_auth_cache(user_id, revoke_legacy=bool(password))
+
+        return {"code": 200, "message": "success", "data": {"message": "用户信息已更新"}}, 200
     except Exception as e:
+        connection.rollback()
         logger.error("更新用户信息失败: {e}".format(e=e))
         return {"code": 500, "message": "更新用户信息失败"}, 500
     finally:
         connection.close()
 
+
 # 删除用户
-def delete_user(user_id):
+def delete_user(user_id, operator_id=None):
+    if operator_id and user_id == operator_id:
+        return {"code": 400, "message": "不能删除当前登录的管理员账号"}, 400
+
+    connection = get_db_connection()
     try:
-        connection = get_db_connection()
         with connection.cursor() as cursor:
-            cursor.execute("SELECT id FROM users WHERE id = %s", (user_id,))
-            if not cursor.fetchone():
+            cursor.execute("SELECT id, characters FROM users WHERE id = %s", (user_id,))
+            target_user = cursor.fetchone()
+            if not target_user:
                 return {"code": 404, "message": "用户不存在"}, 404
+
+            if "official" in _parse_characters_list(target_user.get("characters")):
+                if _count_official_admins(cursor) <= 1:
+                    return {"code": 400, "message": "不能删除系统中最后一个管理员账号"}, 400
 
             cursor.execute("DELETE FROM users WHERE id = %s", (user_id,))
             connection.commit()
 
-            return {"code": 200, "message": "success", "data": {"message": "用户已删除"}}, 200
+        invalidate_user_auth_cache(user_id, revoke_legacy=True)
+        return {"code": 200, "message": "success", "data": {"message": "用户已删除"}}, 200
     except Exception as e:
+        connection.rollback()
         logger.error("删除用户失败: {e}".format(e=e))
         return {"code": 500, "message": "删除用户失败"}, 500
     finally:

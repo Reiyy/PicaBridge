@@ -33,30 +33,44 @@ from lib import LaunchImage
 from lib import ModeSwitch
 from lib import log
 from lib import Api
+from lib import db
+from lib.config_loader import get_cached_config
 
 # 版本号
 from lib import VER
 
 # 读取 JSON 配置文件
 def load_config():
-    with open('config.json', 'r', encoding='utf-8') as f:
-        return json.load(f)
+    return get_cached_config()
 
 config = load_config()
 
 # 设置Log日志级别
-is_debug = config.get("SysConfig", {}).get("Debug", False)
+is_debug = (config.get("SysConfig") or {}).get("Debug", False)
 target_level = "DEBUG" if is_debug else "INFO"
 log.init_logging(log_level=target_level)
 
 # 启动Flask
 PicaBridge = Flask(__name__, static_folder=None)
+PicaBridge.config['MAX_CONTENT_LENGTH'] = 8 * 1024 * 1024  # 8MB
 
 # web资源目录
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'web')
 
 from werkzeug.middleware.proxy_fix import ProxyFix
-PicaBridge.wsgi_app = ProxyFix(PicaBridge.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
+_raw_wsgi_app = PicaBridge.wsgi_app
+_proxy_wsgi_app = ProxyFix(_raw_wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
+
+def _conditional_proxy_wsgi(environ, start_response):
+    try:
+        cfg = load_config() or {}
+    except Exception:
+        cfg = {}
+    if (cfg.get("SysConfig") or {}).get("TrustProxy", False):
+        return _proxy_wsgi_app(environ, start_response)
+    return _raw_wsgi_app(environ, start_response)
+
+PicaBridge.wsgi_app = _conditional_proxy_wsgi
 
 # 速率限制
 limiter = Limiter(
@@ -71,6 +85,10 @@ limiter = Limiter(
 def handle_429(e):
     return jsonify({"code": 429, "message": "太快了♡受不了惹~"}), 429
 
+@PicaBridge.errorhandler(413)
+def handle_413(e):
+    return jsonify({"code": 413, "message": "请求数据过大（最大 8MB）"}), 413
+
 LRR_URL = config.get('lrr_Api')
 PICABRIDGE_URL = config.get('PicaBridge_URL')
 URL_MAPPINGS = config.get("URL_Mappings", {})
@@ -80,7 +98,14 @@ JWT_KEY = config.get('JWT_KEY')
 # JWT校验
 def verify_token(token):
     try:
-        payload = jwt.decode(token, JWT_KEY, algorithms=["HS256"])
+        cfg = load_config() or {}
+    except Exception:
+        cfg = {}
+    jwt_key = cfg.get('JWT_KEY') or JWT_KEY
+    if not jwt_key:
+        return None
+    try:
+        payload = jwt.decode(token, jwt_key, algorithms=["HS256"])
         return payload
     except jwt.ExpiredSignatureError as e:
         logger.info("Token过期: {e}".format(e=e))
@@ -103,10 +128,33 @@ def jwt_required(f):
         jwt_payload = verify_token(token)
         if not jwt_payload:
             return jsonify({"code": 401, "error": "1005", "message": "invalid or expired"}), 401
+
+        user_id = jwt_payload.get("user_id")
+        if not user_id or not db.verify_user_token_state(user_id, jwt_payload.get("ph"), jwt_payload.get("iat")):
+            return jsonify({"code": 401, "error": "1005", "message": "invalid or expired"}), 401
         
         # 把用户数据传递给被装饰的函数
         return f(*args, **kwargs, jwt_payload=jwt_payload)
     
+    return decorated_function
+
+
+# 管理员权限验证（仅允许 official 用户组）
+def admin_required(f):
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        jwt_payload = kwargs.get("jwt_payload") or {}
+        user_id = jwt_payload.get("user_id")
+        if not user_id:
+            return jsonify({"code": 401, "error": "1005", "message": "unauthorized"}), 401
+
+        user_groups = db.get_user_characters(user_id)
+        if not isinstance(user_groups, list) or "official" not in user_groups:
+            logger.warning(f"非管理员用户 {user_id} 尝试访问管理接口: {request.path}")
+            return jsonify({"code": 403, "error": "admin_required", "message": "需要管理员权限"}), 403
+
+        return f(*args, **kwargs)
+
     return decorated_function
 
 # 获取动态启动图
@@ -125,10 +173,25 @@ def get_filter_keywords():
         "FilterKeywords": filter_keywords
     })
 
+def _is_safe_rel_path(filepath):
+    if not isinstance(filepath, str) or not filepath:
+        return False
+    if "\r" in filepath or "\n" in filepath or "\\" in filepath or "://" in filepath:
+        return False
+    if filepath.startswith("/"):
+        return False
+    if ".." in filepath.split("/"):
+        return False
+    return True
+
 # 图片资源重定向
 @PicaBridge.route('/static/<path:filepath>', methods=['GET'])
 def static_redirect(filepath):
-    query_string = request.query_string.decode("utf-8")
+    if not _is_safe_rel_path(filepath):
+        return jsonify({"code": 400, "message": "Invalid path"}), 400
+    query_string = request.query_string.decode("utf-8", errors="ignore")
+    if "\r" in query_string or "\n" in query_string:
+        return jsonify({"code": 400, "message": "Invalid query"}), 400
     prefix = filepath.split("/")[0]  # 获取路径前缀
     # 查找是否有相应映射，如果没有使用默认域
     fileserver = URL_MAPPINGS.get(prefix, DEFAULT_FILE_SERVER)
@@ -136,17 +199,23 @@ def static_redirect(filepath):
     if not fileserver:
         logger.warning("无匹配的前缀映射，请检查配置文件中的[URL_Mappings]配置！")
         return "无匹配的前缀映射", 500
+    base = fileserver.rstrip("/")
     # 如果存在查询参数，带上查询参数
     if query_string:
-        return redirect(f"{fileserver}/{filepath}?{query_string}", code=302)
+        return redirect(f"{base}/{filepath}?{query_string}", code=302)
 
-    return redirect(f"{fileserver}/{filepath}", code=302)
+    return redirect(f"{base}/{filepath}", code=302)
 
 # LRR档案图像重定向
 @PicaBridge.route('/static/lrr_img/<path:filepath>', methods=['GET'])
 def comic_redirect_route(filepath):
-    query_string = request.query_string.decode("utf-8")
-    target_url = f"{LRR_URL}/{filepath}"
+    if not _is_safe_rel_path(filepath):
+        return jsonify({"code": 400, "message": "Invalid path"}), 400
+    query_string = request.query_string.decode("utf-8", errors="ignore")
+    if "\r" in query_string or "\n" in query_string:
+        return jsonify({"code": 400, "message": "Invalid query"}), 400
+    base = (LRR_URL or "").rstrip("/")
+    target_url = f"{base}/{filepath}"
     if query_string:
         target_url = f"{target_url}?{query_string}"
     return redirect(target_url, code=302)
@@ -200,32 +269,47 @@ def android_cat2_route():
 @PicaBridge.route('/auth/register', methods=['POST'])
 @limiter.limit("5 per hour")
 def register_route():
-    return account.Register(request.json)
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"code": 400, "message": "Invalid JSON body"}), 400
+    return account.Register(data)
 
 # 监听登录请求
 @PicaBridge.route('/auth/sign-in', methods=['POST'])
 @limiter.limit("10 per minute")
 def sign_in_route():
-    return account.SignIn(request.json)
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"code": 400, "message": "Invalid JSON body"}), 400
+    return account.SignIn(data)
 
 # 监听忘记密码请求
 @PicaBridge.route('/auth/forgot-password', methods=['POST'])
 @limiter.limit("3 per minute")
 def forgot_password_route():
-    return account.forgot_password(request.json)
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"code": 400, "message": "Invalid JSON body"}), 400
+    return account.forgot_password(data)
 
 # 监听重置密码请求
 @PicaBridge.route('/auth/reset-password', methods=['POST'])
 @limiter.limit("3 per minute")
 def reset_password_route():
-    return account.reset_password(request.json)
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"code": 400, "message": "Invalid JSON body"}), 400
+    return account.reset_password(data)
 
 # 监听修改密码请求
 @PicaBridge.route('/users/password', methods=['PUT'])
 @jwt_required
 def change_passwd_route(jwt_payload):
     user_id = jwt_payload.get("user_id")
-    return account.ChangePasswd(user_id, request.json)
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"code": 400, "message": "Invalid JSON body"}), 400
+    return account.ChangePasswd(user_id, data)
 
 # 监听获取漫画封面请求
 @PicaBridge.route('/static/thumbnail/<arcid>', methods=['GET'])
@@ -295,7 +379,9 @@ def eps_route(jwt_payload, comic_id):
 def comic_pages_route(jwt_payload, comic_id, order):
     page = request.args.get('page', default=1, type=int)
     response = comicorder.get_pages(comic_id, page, order)
-    return jsonify(response)
+    if isinstance(response, dict) and response.get("code") in (400, 404, 500, 502):
+        return jsonify(response), response["code"]
+    return jsonify(response), 200
 
 # 监听漫画收藏
 @PicaBridge.route('/comics/<comic_id>/favourite', methods=['POST'])
@@ -321,13 +407,15 @@ def like_comic_route(comic_id, jwt_payload):
 
 # 监听漫画排行榜
 @PicaBridge.route('/comics/leaderboard', methods=['GET'])
-def get_leaderboard_route():
+@jwt_required
+def get_leaderboard_route(jwt_payload):
     tt = request.args.get('tt')
-    return leaderboard.get_comic_leaderboard(tt)
+    return leaderboard.get_comic_leaderboard(tt, jwt_payload.get("user_id"))
 
 # 监听骑士排行榜
 @PicaBridge.route('/comics/knight-leaderboard', methods=['GET'])
-def knight_leaderboard_route():
+@jwt_required
+def knight_leaderboard_route(jwt_payload):
     return leaderboard.get_knight_leaderboard()
 
 # 监听个人中心
@@ -366,8 +454,8 @@ def user_profile_put_route(jwt_payload):
     if not user_id:
         logger.warning(f"JWT Token中缺失用户ID信息！")
         return jsonify({"code": 400, "message": "Missing user ID"}), 400
-    json_data = request.get_json()
-    if json_data and "slogan" in json_data:
+    json_data = request.get_json(silent=True)
+    if isinstance(json_data, dict) and "slogan" in json_data:
         return userinfo.set_user_description(user_id, json_data)
     logger.warning(f"无效的用户简介数据！")
     return jsonify({"code": 400, "message": "Invalid data."}), 400
@@ -381,13 +469,15 @@ def punch_in_route(jwt_payload):
 
 # 监听头像上传
 @PicaBridge.route('/users/avatar', methods=['PUT'])
+@limiter.limit("5 per minute")
 @jwt_required
 def upload_user_avatar_route(jwt_payload):
     user_id = jwt_payload.get("user_id")
     if not user_id:
         logger.warning(f"JWT Token中缺失用户ID信息！")
         return jsonify({"code": 400, "message": "Missing user ID"}), 400
-    picdata = request.json.get('avatar')
+    data = request.get_json(silent=True)
+    picdata = data.get('avatar') if isinstance(data, dict) else None
     if not picdata:
         logger.warning(f"无效的头像数据！")
         return jsonify({"code": 400, "message": "Avatar data is required."}), 400
@@ -400,7 +490,9 @@ def upload_user_avatar_route(jwt_payload):
 @jwt_required
 def handle_advanced_search_route(jwt_payload):
     user_id = jwt_payload.get("user_id")
-    data = request.get_json()
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        data = {}
     keyword = data.get('keyword', '')
     sort = data.get('sort', '')
     categories = data.get('categories', [])
@@ -420,12 +512,13 @@ def keywords_route(jwt_payload):
 @jwt_required
 def new_comment(comic_id, jwt_payload):
     user_id = jwt_payload.get("user_id")
-    contentdata = request.get_json()
+    contentdata = request.get_json(silent=True)
+    if not isinstance(contentdata, dict) or not isinstance(contentdata.get("content"), str) or not contentdata["content"].strip():
+        return jsonify({"code": 400, "message": "Comment content is required"}), 400
     content = contentdata["content"]
     # 检查是否是命令
     if content.startswith("/"):
         # 调用命令处理函数
-        print(f"命令评论")
         return PicaCommand.run(comic_id, user_id, contentdata)
     # 普通评论处理
     return comment.post_comment(comic_id, user_id, contentdata)
@@ -434,7 +527,7 @@ def new_comment(comic_id, jwt_payload):
 @PicaBridge.route('/comics/<comic_id>/recommendation', methods=['GET'])
 @jwt_required
 def recommendation(comic_id, jwt_payload):
-    return comiclist.get_recommendation_comics(comic_id)
+    return comiclist.get_recommendation_comics(comic_id, jwt_payload.get("user_id"))
 
 # 监听获取用户漫画推荐
 @PicaBridge.route('/collections', methods=['GET'])
@@ -457,7 +550,9 @@ def get_comment_list(comic_id, jwt_payload):
 @jwt_required
 def new_child_comment(parent_comment_id, jwt_payload):
     user_id = jwt_payload.get("user_id")
-    childcontentdata = request.get_json()
+    childcontentdata = request.get_json(silent=True)
+    if not isinstance(childcontentdata, dict) or not isinstance(childcontentdata.get("content"), str) or not childcontentdata["content"].strip():
+        return jsonify({"code": 400, "message": "Comment content is required"}), 400
     return comment.post_child_comment(parent_comment_id, user_id, childcontentdata)
 
 # 监听获取子评论列表
@@ -465,7 +560,7 @@ def new_child_comment(parent_comment_id, jwt_payload):
 @jwt_required
 def get_child_comments_list(parent_comment_id, jwt_payload):
     user_id = jwt_payload.get("user_id")
-    page = int(request.args.get('page', 1))
+    page = request.args.get('page', default=1, type=int)
     return comment.load_child_comments(parent_comment_id, page, user_id)
                              
 # 监听漫画点赞
@@ -501,7 +596,8 @@ def pica_apps_route(jwt_payload):
         }
         return result
     except Exception as e:
-       logger.warning("获取小程序配置出错: {e}".format(e=e))
+        logger.warning("获取小程序配置出错: {e}".format(e=e))
+        return jsonify({"code": 500, "message": "获取小程序配置出错"}), 500
 
 # web资源路由
 # 监听assets路径
@@ -547,6 +643,7 @@ def pbapi_test_db():
 # 读取配置
 @PicaBridge.route('/pbapi/config', methods=['GET'])
 @jwt_required
+@admin_required
 def pbapi_get_config(jwt_payload):
     mask = request.args.get('mask', 'true').lower() == 'true'
     resp, code = Api.Config.get_config(mask)
@@ -555,6 +652,7 @@ def pbapi_get_config(jwt_payload):
 # 写入配置
 @PicaBridge.route('/pbapi/config', methods=['PUT'])
 @jwt_required
+@admin_required
 @limiter.limit("10 per minute")
 def pbapi_set_config(jwt_payload):
     resp, code = Api.Config.set_config(request.get_json(silent=True))
@@ -563,6 +661,7 @@ def pbapi_set_config(jwt_payload):
 # 备份配置
 @PicaBridge.route('/pbapi/config/backup', methods=['POST'])
 @jwt_required
+@admin_required
 @limiter.limit("3 per hour")
 def pbapi_backup(jwt_payload):
     try:
@@ -575,6 +674,7 @@ def pbapi_backup(jwt_payload):
 # 恢复配置
 @PicaBridge.route('/pbapi/config/restore', methods=['POST'])
 @jwt_required
+@admin_required
 @limiter.limit("3 per hour")
 def pbapi_restore(jwt_payload):
     resp, code = Api.Config.restore(request.get_json(silent=True))
@@ -583,6 +683,7 @@ def pbapi_restore(jwt_payload):
 # 重启服务
 @PicaBridge.route('/pbapi/restart', methods=['POST'])
 @jwt_required
+@admin_required
 @limiter.limit("5 per minute")
 def pbapi_restart(jwt_payload):
     resp, code = Api.Config.restart_service()
@@ -591,6 +692,7 @@ def pbapi_restart(jwt_payload):
 # 获取用户列表
 @PicaBridge.route('/pbapi/users', methods=['GET'])
 @jwt_required
+@admin_required
 def pbapi_get_users(jwt_payload):
     page = request.args.get('page', default=1, type=int)
     page_size = request.args.get('page_size', default=20, type=int)
@@ -601,6 +703,7 @@ def pbapi_get_users(jwt_payload):
 # 获取用户详情
 @PicaBridge.route('/pbapi/users/<user_id>', methods=['GET'])
 @jwt_required
+@admin_required
 def pbapi_get_user(jwt_payload, user_id):
     resp, code = Api.User.get_user(user_id)
     return jsonify(resp), code
@@ -608,20 +711,27 @@ def pbapi_get_user(jwt_payload, user_id):
 # 更新用户信息
 @PicaBridge.route('/pbapi/users/<user_id>', methods=['PUT'])
 @jwt_required
+@admin_required
 def pbapi_update_user(jwt_payload, user_id):
-    resp, code = Api.User.update_user(user_id, request.get_json(silent=True))
+    resp, code = Api.User.update_user(
+        user_id,
+        request.get_json(silent=True),
+        operator_id=jwt_payload.get('user_id')
+    )
     return jsonify(resp), code
 
 # 删除用户
 @PicaBridge.route('/pbapi/users/<user_id>', methods=['DELETE'])
 @jwt_required
+@admin_required
 def pbapi_delete_user(jwt_payload, user_id):
-    resp, code = Api.User.delete_user(user_id)
+    resp, code = Api.User.delete_user(user_id, operator_id=jwt_payload.get('user_id'))
     return jsonify(resp), code
 
 # 获取仪表盘状态信息
 @PicaBridge.route('/pbapi/dashboard/status', methods=['GET'])
 @jwt_required
+@admin_required
 def pbapi_get_dashboard_status(jwt_payload):
     resp, code = Api.Status.get_dashboard_status(jwt_payload.get('user_id'))
     return jsonify(resp), code
@@ -632,7 +742,8 @@ def main():
     print("如果这不是你想要的，请通过PunchPica.py运行！")
     # 启动 Flask
     print("正在启动Flask！")
-    PicaBridge.run(debug=True, host='0.0.0.0', port=7777)
+    debug_host = os.environ.get("PICABRIDGE_DEBUG_HOST", "127.0.0.1")
+    PicaBridge.run(debug=True, use_evalex=False, host=debug_host, port=7777)
 
 if __name__ == "__main__":
     main()

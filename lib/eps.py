@@ -20,9 +20,7 @@ def get_eps(comic_id, page=1):
     # 获取更新时间
     comic_data = get_comic_info(comic_id)
     if comic_data and comic_data.get("updated_at"):
-        updated_at_iso = datetime.fromtimestamp(
-            comic_data["updated_at"]
-        ).isoformat()
+        updated_at_iso = format_timestamp(comic_data["updated_at"])
     else:
         updated_at_iso = "1970-01-01T00:00:00Z"
 
@@ -87,4 +85,4 @@ def get_eps(comic_id, page=1):
         }
     }
 
-    return jsonify(json.loads(json.dumps(response_data, ensure_ascii=False)))
+    return jsonify(response_data)

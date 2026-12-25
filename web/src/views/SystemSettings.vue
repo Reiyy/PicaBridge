@@ -61,6 +61,15 @@
           <v-card-title>其他</v-card-title>
           <v-card-text>
             <v-text-field v-model="form.AD_Help_Pica.image" label="分类页跳转LRR网页的显示图片路径" />
+            <v-switch color="primary" v-model="form.SysConfig.AllowRegister" label="允许新用户注册" />
+            <v-switch
+              color="primary"
+              v-model="form.SysConfig.TrustProxy"
+              label="信任反向代理"
+              hint="仅在通过 Nginx/Caddy 等反向代理访问时开启，直连暴露端口请保持关闭"
+              persistent-hint
+              class="mb-2"
+            />
             <v-switch color="primary" v-model="form.SysConfig.Debug" label="调试模式" />
           </v-card-text>
         </v-card>
@@ -93,7 +102,7 @@ const defaultForm = () => ({
   JWT_KEY: '',
   lrr_Api: '',
   lrr_Api_Key: '',
-  SysConfig: { Debug: false },
+  SysConfig: { Debug: false, AllowRegister: true, TrustProxy: false },
   db: {
     host: '',
     user: '',
@@ -113,7 +122,11 @@ function loadConfig(config) {
   form.value.Listen = config.Listen || ''
   form.value.PicaBridge_URL = config.PicaBridge_URL || ''
   form.value.lrr_Api = config.lrr_Api || ''
-  form.value.SysConfig = config.SysConfig || { Debug: false }
+  form.value.SysConfig = {
+    Debug: config.SysConfig?.Debug ?? false,
+    AllowRegister: config.SysConfig?.AllowRegister ?? true,
+    TrustProxy: config.SysConfig?.TrustProxy ?? false,
+  }
   form.value.URL_Mappings = config.URL_Mappings || {}
   mappingUserEntries.value = Object.entries(form.value.URL_Mappings).filter(([k]) => !SYSTEM_KEYS.includes(k))
   form.value.AD_Help_Pica = config.AD_Help_Pica || { image: '' }

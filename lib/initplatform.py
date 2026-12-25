@@ -175,10 +175,9 @@ def init(platform, user_id):
         return jsonify(response_data), 200
 
     elif platform == 'android':
-        last_punch_in_timestamp = db.get_users_isPunched(user_id)
+        last_punch_in_timestamp = db.get_users_isPunched(user_id) or 0
         today = datetime.now().date()
-        last_punch_in_date = datetime.fromtimestamp(last_punch_in_timestamp).date()
-        is_punched = last_punch_in_date == today
+        is_punched = datetime.fromtimestamp(last_punch_in_timestamp).date() == today if last_punch_in_timestamp else False
 
         categories_key = "SFW_categories" if ModeSwitch.GetMode(user_id) == "sfw" else "categories"
         categories = [

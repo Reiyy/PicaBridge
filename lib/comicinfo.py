@@ -7,10 +7,11 @@ from datetime import timezone
 
 import lib.db as db
 from lib.api import get_archive_metadata
+from lib.comic_utils import format_avatar
+from lib.config_loader import get_cached_config
 
 def load_config():
-    with open('config.json', 'r', encoding='utf-8') as f:
-        return json.load(f)
+    return get_cached_config()
     
 config = load_config()
 PICABRIDGE_URL = config.get('PicaBridge_URL')
@@ -18,7 +19,6 @@ PICABRIDGE_URL = config.get('PicaBridge_URL')
 # 获取漫画信息
 def get_comic_info(comic_id, user_id):
     db.plus_comic_viewsCount(comic_id)
-    config = load_config()
     comic_data = db.get_comic_info(comic_id)
 
     # 自动同步，当漫画元数据不存在时从LRR获取完整数据写入数据库
@@ -43,11 +43,7 @@ def get_comic_info(comic_id, user_id):
     user_info = db.get_user_info(creator_id) or {}
 
     # 处理用户头像
-    avatar_data = {
-        "originalName": user_info.get("avatar").split("/")[-1],
-        "path": "/".join(user_info.get("avatar").split("/")[3:]),
-        "fileServer": PICABRIDGE_URL
-    }
+    avatar_data = format_avatar(user_info.get("avatar"), PICABRIDGE_URL)
 
     # 漫画封面
     thumbnail_path = f"thumbnail/{comic_id}"
@@ -124,60 +120,46 @@ def get_comic_info(comic_id, user_id):
 
 # 收藏漫画
 def comic_favourite(user_id, comic_id):
-    is_favourite = db.is_favourite_comic(user_id, comic_id)
-    result = db.favourite_comic(is_favourite, user_id, comic_id)
-
-    if result:
-        if not is_favourite:  # 如果未收藏，则添加收藏
-            return jsonify({
-                "code": 200,
-                "message": "success",
-                "data": {
-                    "action": "favourite"
-                }
-            })
-        else:  # 如果已收藏，则取消收藏
-            return jsonify({
-                "code": 200,
-                "message": "success",
-                "data": {
-                    "action": "un_favourite"
-                }
-            })
-    else:
+    action = db.toggle_favourite_comic(user_id, comic_id)
+    if action:
         return jsonify({
-            "code": 500,
-            "message": "操作失败"
+            "code": 200,
+            "message": "success",
+            "data": {
+                "action": action
+            }
         })
+    return jsonify({
+        "code": 500,
+        "message": "操作失败"
+    }), 500
+
 
 # 点赞漫画
 def comic_like(user_id, comic_id):
-    is_like = db.is_like_comic(user_id, comic_id)
-    result = db.like_comic(is_like, user_id, comic_id)
+    if not db.comic_exists(comic_id):
+        metadata = get_archive_metadata(comic_id)
+        if metadata:
+            db.sync_comic_metadata(comic_id, metadata)
 
-    if result:
-        if not is_like:  # 如果未点赞，则点赞，同时触发元数据同步
-            config = load_config()
-            metadata = get_archive_metadata(comic_id)
-            if metadata:
-                db.sync_comic_metadata(comic_id, metadata)
-            return jsonify({
-                "code": 200,
-                "message": "success",
-                "data": {
-                    "action": "like"
-                }
-            })
-        else:  # 如果已点赞，则取消点赞
-            return jsonify({
-                "code": 200,
-                "message": "success",
-                "data": {
-                    "action": "unlike"
-                }
-            })
-    else:
+    action = db.toggle_like_comic(user_id, comic_id)
+    if action == "like":
         return jsonify({
-            "code": 500,
-            "message": "操作失败"
+            "code": 200,
+            "message": "success",
+            "data": {
+                "action": "like"
+            }
         })
+    elif action == "unlike":
+        return jsonify({
+            "code": 200,
+            "message": "success",
+            "data": {
+                "action": "unlike"
+            }
+        })
+    return jsonify({
+        "code": 500,
+        "message": "操作失败"
+    }), 500

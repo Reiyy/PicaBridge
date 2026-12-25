@@ -46,7 +46,19 @@ async function createBackup() {
       method: 'POST',
       headers: { Authorization: localStorage.getItem('token') || '' },
     })
-    if (!res.ok) throw new Error('备份失败')
+    if (!res.ok) {
+      let errData = null
+      try {
+        errData = await res.json()
+      } catch { /* 忽略非JSON响应 */ }
+      if (res.status === 401 || (res.status === 403 && errData?.error === 'admin_required')) {
+        localStorage.removeItem('token')
+        if (!window.location.pathname.replace(/\/+$/, '').endsWith('/ui/login')) {
+          window.location.href = '/ui/login'
+        }
+      }
+      throw new Error(errData?.message || '备份失败')
+    }
     const blob = await res.blob()
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')

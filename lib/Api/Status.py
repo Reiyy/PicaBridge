@@ -4,8 +4,8 @@ from lib.db import get_db_connection
 
 # 获取仪表盘状态信息
 def get_dashboard_status(user_id):
+    connection = get_db_connection()
     try:
-        connection = get_db_connection()
         with connection.cursor() as cursor:
             # 获取漫画总数
             cursor.execute("SELECT COUNT(*) as comic_count FROM comic_info")

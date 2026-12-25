@@ -8,7 +8,9 @@ CREATE TABLE IF NOT EXISTS `schema_version` (
   PRIMARY KEY (`version`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-INSERT IGNORE INTO `schema_version` (`version`, `description`) VALUES (1, '初始化安装');
+INSERT IGNORE INTO `schema_version` (`version`, `description`) VALUES
+(1, '初始化安装'),
+(2, '2_indexes_and_security.sql');
 
 -- 用户表
 CREATE TABLE IF NOT EXISTS `users` (
@@ -41,11 +43,12 @@ CREATE TABLE IF NOT EXISTS `users` (
   `mode` char(20) DEFAULT 'sfw',
   PRIMARY KEY (`id`),
   UNIQUE KEY `email` (`email`),
-  UNIQUE KEY `name` (`name`)
+  UNIQUE KEY `name` (`name`),
+  KEY `idx_users_exp` (`exp`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 INSERT IGNORE INTO `users` (`id`, `email`, `name`, `password`, `birthday`, `gender`, `question1`, `answer1`, `question2`, `answer2`, `question3`, `answer3`, `createdate`, `title`, `description`, `exp`, `level`, `role`, `avatar`, `frame`, `verified`, `characters`, `favourite`, `like`, `isPunched`, `likeComments`, `mode`) VALUES
-('7v5za3f62102s6t81wue5uyo', 'Picabridge', '哔咔桥PicaBridge', '$2b$12$9k4Fs7cT.A9nk/B74pgTHeSW4ZYBiuzVmp/ufUuE13uMk3Sww2Gva', '2000-01-01', 'm', '1', '1', '2', '2', '3', '3', '2024-09-30 19:13:08', '管理员', '', 54056180, 233, 'knight', '', NULL, 0, '[\"knight\", \"official\"]', '{}', '[]', 1741731099, '[]', 'nsfw');
+('7v5za3f62102s6t81wue5uyo', 'Picabridge', '哔咔桥PicaBridge', '$2b$12$9k4Fs7cT.A9nk/B74pgTHeSW4ZYBiuzVmp/ufUuE13uMk3Sww2Gva', '2000-01-01', 'm', '1', '$2b$12$JwEBucoXaLMW2N5Apd/jre8TOLmcxMs9EY5aYKl.pRPQTQsORBfL6', '2', '$2b$12$BELB9K8gMN30aS1dV18duOu0d7qweSwgMedM3u3PsE7mwb8Wlt9PO', '3', '$2b$12$q67xnBN1EUTJbsaNs7e.ZOmIJTL4GaNJpwkuukI4PTdPeDq62khPy', '2024-09-30 19:13:08', '管理员', '', 54056180, 233, 'knight', '', NULL, 0, '[\"knight\", \"official\"]', '{}', '[]', 1741731099, '[]', 'nsfw');
 
 -- 漫画信息表
 CREATE TABLE IF NOT EXISTS `comic_info` (
@@ -68,7 +71,8 @@ CREATE TABLE IF NOT EXISTS `comic_info` (
   `likesCount` int(11) DEFAULT 0,
   `commentsCount` int(11) DEFAULT 0,
   `viewed_at` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '[]' CHECK (json_valid(`viewed_at`)),
-  PRIMARY KEY (`id`)
+  PRIMARY KEY (`id`),
+  KEY `idx_comic_info_views` (`viewsCount`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 INSERT IGNORE INTO `comic_info` (`id`, `creator`, `title`, `description`, `author`, `chineseTeam`, `categories`, `tags`, `pagesCount`, `epsCount`, `finished`, `updated_at`, `created_at`, `allowDownload`, `allowComment`, `viewsCount`, `likesCount`, `commentsCount`, `viewed_at`) VALUES
@@ -87,7 +91,9 @@ CREATE TABLE IF NOT EXISTS `comments` (
   `isTop` tinyint(1) NOT NULL,
   `hide` tinyint(1) NOT NULL,
   `hideTop` tinyint(1) NOT NULL DEFAULT 0,
-  PRIMARY KEY (`id`)
+  PRIMARY KEY (`id`),
+  KEY `idx_comments_comic_parent_created` (`comic_id`, `parent_id`, `created_at`),
+  KEY `idx_comments_parent_created` (`parent_id`, `created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 INSERT IGNORE INTO `comments` (`id`, `comic_id`, `user_id`, `content`, `parent_id`, `created_at`, `likesCount`, `commentsCount`, `isTop`, `hide`, `hideTop`) VALUES

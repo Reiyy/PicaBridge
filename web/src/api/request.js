@@ -16,11 +16,20 @@ request.interceptors.request.use((config) => {
 request.interceptors.response.use(
   (response) => response.data,
   (error) => {
-    if (error.response?.status === 401) {
+    const status = error.response?.status
+    const data = error.response?.data
+    const shouldLogout =
+      status === 401 || (status === 403 && data?.error === 'admin_required')
+    if (shouldLogout) {
       localStorage.removeItem('token')
-      window.location.href = '/ui/login'
+      if (!window.location.pathname.replace(/\/+$/, '').endsWith('/ui/login')) {
+        window.location.href = '/ui/login'
+      }
     }
-    return Promise.reject(error.response?.data || error)
+    if (data && typeof data === 'object') {
+      return Promise.reject({ status, ...data })
+    }
+    return Promise.reject(error)
   }
 )
 

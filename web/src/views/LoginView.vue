@@ -12,8 +12,8 @@
               <v-text-field
                 v-model="email"
                 label="用户名"
-                prepend-inner-icon="mdi-email"
-                type="email"
+                prepend-inner-icon="mdi-account"
+                type="text"
                 required
                 :error-messages="errors.email"
               />

@@ -287,7 +287,7 @@ async function saveEdit() {
     editDialog.value = false
     fetchUsers()
   } catch (e) {
-    snackbar.value = { show: true, text: e.response?.data?.message || '更新失败', color: 'error' }
+    snackbar.value = { show: true, text: e.message || e.response?.data?.message || '更新失败', color: 'error' }
   } finally {
     editLoading.value = false
   }
@@ -306,7 +306,7 @@ async function confirmDelete() {
     deleteDialog.value = false
     fetchUsers()
   } catch (e) {
-    snackbar.value = { show: true, text: e.response?.data?.message || '删除失败', color: 'error' }
+    snackbar.value = { show: true, text: e.message || e.response?.data?.message || '删除失败', color: 'error' }
   } finally {
     deleteLoading.value = false
   }

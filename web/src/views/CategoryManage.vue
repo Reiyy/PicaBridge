@@ -79,7 +79,7 @@ const sfwCategories = ref({})
 const dialog = ref({
   show: false,
   isEdit: false,
-  originalTitle: '',
+  originalKey: '',
   data: { id: '', title: '', lrr_id: '', rule: [0, ''], description: '', thumb: '' },
 })
 
@@ -116,14 +116,14 @@ function openDialog(item) {
     dialog.value = {
       show: true,
       isEdit: true,
-      originalTitle: item.title,
+      originalKey: item.key,
       data: { ...item, rule: [...(item.rule || [0, ''])] },
     }
   } else {
     dialog.value = {
       show: true,
       isEdit: false,
-      originalTitle: '',
+      originalKey: '',
       data: { id: generateId(), title: '', lrr_id: '', rule: [0, ''], description: '', thumb: '' },
     }
   }
@@ -134,9 +134,9 @@ function saveCategory() {
   const key = dialog.value.data.title
   if (!key) return
 
-  // 标题修改时删除旧 key
-  if (dialog.value.isEdit && dialog.value.originalTitle !== key) {
-    delete obj[dialog.value.originalTitle]
+  // 编辑修改标题时删除原配置键
+  if (dialog.value.isEdit && dialog.value.originalKey && dialog.value.originalKey !== key) {
+    delete obj[dialog.value.originalKey]
   }
 
   const { key: _k, ruleText: _r, ...data } = dialog.value.data

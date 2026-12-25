@@ -88,7 +88,7 @@ const banners = ref({})
 const dialog = ref({
   show: false,
   isEdit: false,
-  originalTitle: '',
+  originalKey: '',
   data: {},
 })
 
@@ -114,12 +114,12 @@ const bannerList = computed(() =>
 
 function openDialog(item) {
   if (item) {
-    dialog.value = { show: true, isEdit: true, originalTitle: item.title, data: { ...item } }
+    dialog.value = { show: true, isEdit: true, originalKey: item.key, data: { ...item } }
   } else {
     const empty = tab.value === 'announcements'
       ? { id: generateId(), title: '', content: '', thumb: '' }
       : { id: generateId(), title: '', shortDescription: '', type: 'web', link: '', thumb: '' }
-    dialog.value = { show: true, isEdit: false, originalTitle: '', data: empty }
+    dialog.value = { show: true, isEdit: false, originalKey: '', data: empty }
   }
 }
 
@@ -127,8 +127,8 @@ function saveItem() {
   const obj = tab.value === 'announcements' ? announcements.value : banners.value
   const key = dialog.value.data.title
   if (!key) return
-  if (dialog.value.isEdit && dialog.value.originalTitle !== key) {
-    delete obj[dialog.value.originalTitle]
+  if (dialog.value.isEdit && dialog.value.originalKey && dialog.value.originalKey !== key) {
+    delete obj[dialog.value.originalKey]
   }
   const { key: _k, ...data } = dialog.value.data
   obj[key] = data
